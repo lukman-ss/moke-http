@@ -1,6 +1,6 @@
 {
   "name": "@lukman-ss/moke-http",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "HTTP module for Moke web framework",
   "type": "module",
   "main": "./dist/index.js",
