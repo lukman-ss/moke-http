@@ -7,4 +7,5 @@ export * from './router/router.js';
 export * from './context/tokens.js';
 export * from './app/application.js';
 export * from './decorators/index.js';
+export * from './testing/index.js';
 

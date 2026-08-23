@@ -9,6 +9,7 @@ export interface MokeHttpServerOptions {
   requestTimeout?: number;
   maxHeadersCount?: number;
   maxRequestsPerSocket?: number;
+  gracePeriodMs?: number;
 }
 
 export type RequestHandler = (req: MokeRequest, res: MokeResponse) => void | Promise<void>;
@@ -18,6 +19,15 @@ export class MokeHttpServer {
   private server: Server;
   private handler: RequestHandler;
   private state: 'idle' | 'listening' | 'closing' | 'closed' = 'idle';
+  private connections = new Set<import('net').Socket>();
+  private activeRequests = new Set<IncomingMessage>();
+  private options: MokeHttpServerOptions = {
+    gracePeriodMs: 5000,
+    keepAliveTimeout: 5000,
+    headersTimeout: 60000,
+    requestTimeout: 300000,
+    maxRequestsPerSocket: 0,
+  };
 
   constructor(private logger: MokeLogger) {
     this.handler = (req, res) => {
@@ -26,13 +36,22 @@ export class MokeHttpServer {
 
     this.server = createServer({
       IncomingMessage: IncomingMessage,
-      ServerResponse: ServerResponse
+      ServerResponse: ServerResponse,
+      keepAliveTimeout: this.options.keepAliveTimeout,
+      headersTimeout: this.options.headersTimeout,
+      requestTimeout: this.options.requestTimeout,
     }, (req, res) => {
       this.handleRequest(req, res);
+    });
+
+    this.server.on('connection', (socket) => {
+      this.connections.add(socket);
+      socket.once('close', () => this.connections.delete(socket));
     });
   }
 
   setOptions(options: MokeHttpServerOptions) {
+    Object.assign(this.options, options);
     if (options.keepAliveTimeout !== undefined) this.server.keepAliveTimeout = options.keepAliveTimeout;
     if (options.headersTimeout !== undefined) this.server.headersTimeout = options.headersTimeout;
     if (options.requestTimeout !== undefined) this.server.requestTimeout = options.requestTimeout;
@@ -52,6 +71,10 @@ export class MokeHttpServer {
   }
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse) {
+    this.activeRequests.add(req);
+    res.once('finish', () => this.activeRequests.delete(req));
+    res.once('close', () => this.activeRequests.delete(req));
+
     const mokeReq = new MokeRequest(req);
     const mokeRes = new MokeResponse(res, req);
 
@@ -117,13 +140,49 @@ export class MokeHttpServer {
 
     this.state = 'closing';
     return new Promise((resolve, reject) => {
+      // Node.js server.close() prevents new connections.
+      // But we must manually sever idle keep-alive connections immediately.
+      for (const socket of this.connections) {
+        let active = false;
+        for (const req of this.activeRequests) {
+          if (req.socket === socket) {
+            active = true;
+            break;
+          }
+        }
+        if (!active) {
+          socket.destroy();
+        }
+      }
+
+      let timeoutId: NodeJS.Timeout | undefined;
+      if (this.options.gracePeriodMs! > 0) {
+        timeoutId = setTimeout(() => {
+          this.logger.error(`Forcing shutdown after ${this.options.gracePeriodMs}ms grace period`);
+          for (const socket of this.connections) {
+            socket.destroy();
+          }
+        }, this.options.gracePeriodMs);
+        timeoutId.unref(); // Ensure timeout doesn't block Node exit if server closes cleanly first
+      }
+
       this.server.close((err) => {
+        if (timeoutId) clearTimeout(timeoutId);
         if (err) {
           this.state = 'closed';
           return reject(err);
         }
         this.state = 'closed';
         resolve();
+      });
+      
+      // Node.js server.close() doesn't aggressively sever keep-alive connections that just finished.
+      // We listen to the request finish event to destroy the underlying keep-alive socket 
+      // if we are in the 'closing' state.
+      this.server.on('request', (req, res) => {
+        if (this.state === 'closing') {
+          res.setHeader('Connection', 'close');
+        }
       });
     });
   }
