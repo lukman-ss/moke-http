@@ -21,7 +21,7 @@ function createParamDecorator(type: ParamType) {
     return (target: Object, propertyKey: string | symbol | undefined, parameterIndex: number) => {
       if (!propertyKey) return;
       
-      const params: Record<string, ParamMetadata[]> = Reflect.getOwnMetadata(HTTP_PARAMS_METADATA, target.constructor) || {};
+      const params: Record<string, ParamMetadata[]> = Reflect.getOwnMetadata(HTTP_PARAMS_METADATA, target) || {};
       
       const methodParams = params[propertyKey.toString()] || [];
       methodParams.push({
@@ -31,7 +31,7 @@ function createParamDecorator(type: ParamType) {
       });
 
       params[propertyKey.toString()] = methodParams;
-      Reflect.defineMetadata(HTTP_PARAMS_METADATA, params, target.constructor);
+      Reflect.defineMetadata(HTTP_PARAMS_METADATA, params, target);
     };
   };
 }

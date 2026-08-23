@@ -7,9 +7,13 @@ describe('TestAgent', () => {
   let container: Container;
   let app: MokeHttpApplication;
 
+  class MockLogger {
+    log() {} info() {} warn() {} error() {} debug() {} trace() {}
+  }
+
   beforeEach(async () => {
     container = new Container();
-    container.instance(MokeLogger, new MokeLogger());
+    container.instance('Logger', new MockLogger());
     app = new MokeHttpApplication(container);
     await app.listen(0);
   });
@@ -19,7 +23,9 @@ describe('TestAgent', () => {
   });
 
   it('should throw if app not listening', () => {
-    const unstartedApp = new MokeHttpApplication(new Container());
+    const c = new Container();
+    c.instance('Logger', new MockLogger());
+    const unstartedApp = new MokeHttpApplication(c);
     expect(() => createTestAgent(unstartedApp)).to.throw(/listening/);
   });
 

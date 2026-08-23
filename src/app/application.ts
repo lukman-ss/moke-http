@@ -101,8 +101,8 @@ export class MokeHttpApplication {
     const prefix = Reflect.getMetadata(HTTP_CONTROLLER_METADATA, controllerClass);
     if (prefix === undefined) return;
 
-    const routes: RouteMetadata[] = Reflect.getOwnMetadata(HTTP_ROUTING_METADATA, controllerClass.prototype) || [];
-    const paramsMetadata: Record<string, ParamMetadata[]> = Reflect.getOwnMetadata(HTTP_PARAMS_METADATA, controllerClass.prototype) || {};
+    const routes: RouteMetadata[] = Reflect.getOwnMetadata(HTTP_ROUTING_METADATA, controllerClass) || [];
+    const paramsMetadata: Record<string, ParamMetadata[]> = Reflect.getOwnMetadata(HTTP_PARAMS_METADATA, controllerClass) || {};
 
     for (const route of routes) {
       const fullPath = this.joinPaths(prefix, route.path);

@@ -25,7 +25,9 @@
     "clean": "node -e \"fs.rmSync('dist', {recursive:true, force:true})\"",
     "test": "cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --loader=ts-node/esm \"test/**/*.test.ts\"",
     "test:watch": "cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --loader=ts-node/esm --watch \"test/**/*.test.ts\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit -p tsconfig.test.json",
+    "typecheck:src": "tsc --noEmit",
+    "typecheck:test": "tsc --noEmit -p tsconfig.test.json"
   },
   "repository": {
     "type": "git",
@@ -34,8 +36,8 @@
   "author": "lukman-ss",
   "license": "MIT",
   "dependencies": {
-    "@lukman-ss/moke-core": "^0.1.0",
-    "reflect-metadata": "^0.1.13"
+    "@lukman-ss/moke-core": "^0.1.15",
+    "reflect-metadata": "^0.2.2"
   },
   "devDependencies": {
     "@types/chai": "^5.2.3",
@@ -45,6 +47,6 @@
     "cross-env": "^10.1.0",
     "mocha": "^11.8.0",
     "ts-node": "^10.9.2",
-    "typescript": "^5.2.2"
+    "typescript": "^5.9.3"
   }
 }

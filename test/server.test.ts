@@ -1,7 +1,20 @@
 import { expect } from 'chai';
-import { Container, MokeLogger } from '@lukman-ss/moke-core';
+import { Container } from '@lukman-ss/moke-core';
 import { MokeHttpServer } from '../src/server.js';
 import * as http from 'http';
+import type { AddressInfo } from 'net';
+import { getTcpPort, isErrnoException } from './helpers.js';
+
+function getMockLogger() {
+  return {
+    log() {},
+    info() {},
+    warn() {},
+    error() {},
+    debug() {},
+    trace() {}
+  };
+}
 
 describe('MokeHttpServer Lifecycle', () => {
   let container: Container;
@@ -9,7 +22,7 @@ describe('MokeHttpServer Lifecycle', () => {
 
   beforeEach(() => {
     container = new Container();
-    container.instance(MokeLogger, new MokeLogger());
+    container.instance('Logger', getMockLogger());
     server = container.resolve(MokeHttpServer);
   });
 
@@ -23,17 +36,19 @@ describe('MokeHttpServer Lifecycle', () => {
 
   it('should successfully listen and expose address', async () => {
     await server.listen(0);
-    const addr = server.address() as any;
+    const addr = server.address();
     expect(addr).to.not.be.null;
-    expect(addr.port).to.be.greaterThan(0);
+    const port = getTcpPort(addr);
+    expect(port).to.be.greaterThan(0);
   });
 
   it('should reject listen on invalid port', async () => {
     try {
       await server.listen(-1);
       expect.fail('Should have thrown');
-    } catch (err: any) {
-      expect(err.code).to.equal('ERR_SOCKET_BAD_PORT');
+    } catch (err) {
+      expect(isErrnoException(err)).to.be.true;
+      expect((err as NodeJS.ErrnoException).code).to.equal('ERR_SOCKET_BAD_PORT');
     }
   });
 
@@ -41,14 +56,17 @@ describe('MokeHttpServer Lifecycle', () => {
     const net = await import('net');
     const dummyServer = net.createServer();
     await new Promise<void>(res => dummyServer.listen(0, '127.0.0.1', res));
-    const port = (dummyServer.address() as any).port;
+    const addr = dummyServer.address();
+    const port = getTcpPort(addr);
+    if (port === null) throw new Error('Could not get port from dummy server');
 
     try {
       await server.listen(port, '127.0.0.1');
       expect.fail('Should have thrown');
-    } catch (err: any) {
-      if (err.name === 'AssertionError') throw err;
-      expect(err.code).to.equal('EADDRINUSE');
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AssertionError') throw err;
+      expect(isErrnoException(err)).to.be.true;
+      expect((err as NodeJS.ErrnoException).code).to.equal('EADDRINUSE');
     } finally {
       await new Promise(res => dummyServer.close(res));
     }
@@ -77,10 +95,13 @@ describe('MokeHttpServer Request Handling', () => {
 
   beforeEach(async () => {
     container = new Container();
-    container.instance(MokeLogger, new MokeLogger());
+    container.instance('Logger', getMockLogger());
     server = container.resolve(MokeHttpServer);
     await server.listen(0);
-    port = (server.address() as any).port;
+    const addr = server.address();
+    const p = getTcpPort(addr);
+    if (p === null) throw new Error('Could not get port');
+    port = p;
   });
 
   afterEach(async () => {
@@ -155,10 +176,11 @@ describe('MokeHttpServer Request Handling', () => {
     return new Promise<void>((resolve, reject) => {
       const req = http.get(`http://localhost:${port}`, (res) => {
         res.on('data', () => {});
-        res.on('error', (err: any) => {
+        res.on('error', (err) => {
           // Depending on Node version, might get ECONNRESET or aborted
           try {
-            expect(err.code).to.be.oneOf(['ECONNRESET', 'ABORT_ERR']);
+            expect(isErrnoException(err)).to.be.true;
+            expect((err as NodeJS.ErrnoException).code).to.be.oneOf(['ECONNRESET', 'ABORT_ERR']);
             resolve();
           } catch(e) {
             reject(e);
@@ -171,8 +193,8 @@ describe('MokeHttpServer Request Handling', () => {
            reject(new Error('Connection should have been destroyed, not cleanly ended'));
         });
       });
-      req.on('error', (err: any) => {
-          if (err.code === 'ECONNRESET') resolve();
+      req.on('error', (err) => {
+          if (isErrnoException(err) && (err as NodeJS.ErrnoException).code === 'ECONNRESET') resolve();
       });
     });
   });

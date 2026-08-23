@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { Container, MokeLogger } from '@lukman-ss/moke-core';
+import { Container } from '@lukman-ss/moke-core';
 import { MokeHttpApplication } from '../src/app/application.js';
 import { Controller, Get, Post } from '../src/decorators/controller.js';
 import { Req, Res, Param, Query, Body, Header } from '../src/decorators/params.js';
@@ -45,9 +45,13 @@ describe('Controller Routing', () => {
     }
   }
 
+  class MockLogger {
+    log() {} info() {} warn() {} error() {} debug() {} trace() {}
+  }
+
   beforeEach(async () => {
     container = new Container();
-    container.instance(MokeLogger, new MokeLogger());
+    container.instance('Logger', new MockLogger());
     
     // Register controller as scoped (transient for testing resolution per request)
     container.transient(UserController);

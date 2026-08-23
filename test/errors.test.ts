@@ -1,13 +1,14 @@
 import { expect } from 'chai';
-import { Container, MokeLogger } from '@lukman-ss/moke-core';
+import { Container } from '@lukman-ss/moke-core';
 import { 
   HttpError, BadRequestError, UnauthorizedError, ForbiddenError, 
   NotFoundError, MethodNotAllowedError, ConflictError, 
   PayloadTooLargeError, UnsupportedMediaTypeError, InternalServerError 
 } from '../src/errors/http-errors.js';
 import { DefaultHttpExceptionHandler } from '../src/errors/handler.js';
-import { MokeRequest } from '../src/request.js';
-import { MokeResponse } from '../src/response.js';
+import type { HttpExceptionHandler } from '../src/errors/handler.js';
+import type { MokeRequest } from '../src/request.js';
+import type { MokeResponse } from '../src/response.js';
 
 describe('HttpErrors', () => {
   it('should instantiate correctly and preserve prototype', () => {
@@ -32,69 +33,81 @@ describe('DefaultHttpExceptionHandler', () => {
   let container: Container;
   let handler: DefaultHttpExceptionHandler;
 
-  beforeEach(() => {
-    container = new Container();
-    container.instance(MokeLogger, new MokeLogger());
-    handler = container.resolve(DefaultHttpExceptionHandler);
-  });
-
-  function createMockContext() {
-    let statusCode = 200;
-    let payload = null;
-    let headers: any = {};
-    let destroyed = false;
-    
-    const resRaw = {
-      headersSent: false,
-      writableEnded: false,
-      destroyed: false,
-      destroy() { this.destroyed = true; destroyed = true; }
-    };
-    
-    const res = {
-      raw: resRaw,
-      status(code: number) { statusCode = code; return this; },
-      json(body: any) { payload = body; }
-    } as any;
-    
-    return { req: {} as MokeRequest, res, getStatusCode: () => statusCode, getPayload: () => payload, getDestroyed: () => destroyed };
+  interface MockRawResponse {
+    headersSent: boolean;
+    writableEnded: boolean;
+    destroyed: boolean;
+    statusCode: number;
+    destroy(): void;
   }
 
-  it('should handle known HttpError', () => {
-    const { req, res, getStatusCode, getPayload } = createMockContext();
-    const err = new NotFoundError('User not found');
-    
-    handler.handle(err, req, res);
-    
-    expect(getStatusCode()).to.equal(404);
-    expect(getPayload()).to.deep.equal({
-      statusCode: 404,
-      error: 'NOT_FOUND',
-      message: 'User not found'
+  interface MockMokeResponse {
+    raw: MockRawResponse;
+    statusCode: number;
+    headers: Record<string, string>;
+    status(code: number): this;
+    json(body: unknown): void;
+  }
+
+  let mockRes: MockMokeResponse;
+  let statusCode: number;
+  let responsePayload: unknown;
+
+  beforeEach(() => {
+    container = new Container();
+    container.instance('Logger', {
+      debug() {},
+      log() {},
+      warn() {},
+      error() {}
     });
+    handler = container.resolve(DefaultHttpExceptionHandler);
+
+    statusCode = 200;
+    responsePayload = null;
+    mockRes = {
+      raw: {
+        headersSent: false,
+        writableEnded: false,
+        destroyed: false,
+        statusCode: 200,
+        destroy() { this.destroyed = true; }
+      },
+      statusCode: 200,
+      headers: {},
+      status(code: number) { statusCode = code; this.statusCode = code; return this; },
+      json(body: unknown) { responsePayload = body; this.statusCode = statusCode; }
+    };
+  });
+
+  it('should handle known HttpError', () => {
+    const err = new NotFoundError('User not found');
+    const req = {} as MokeRequest;
+    
+    handler.handle(err, req, mockRes as unknown as MokeResponse);
+    
+    expect(statusCode).to.equal(404);
+    expect(responsePayload).to.deep.equal({ statusCode: 404, error: 'NOT_FOUND', message: 'User not found' });
   });
 
   it('should convert unknown error to 500 InternalServerError', () => {
-    const { req, res, getStatusCode, getPayload } = createMockContext();
     const err = new Error('Something broke badly');
+    const req = {} as MokeRequest;
     
-    handler.handle(err, req, res);
+    handler.handle(err, req, mockRes as unknown as MokeResponse);
     
-    expect(getStatusCode()).to.equal(500);
-    expect(getPayload()).to.deep.equal({
-      statusCode: 500,
-      error: 'INTERNAL_SERVER_ERROR',
-      message: 'Internal Server Error'
-    });
+    expect(statusCode).to.equal(500);
+    expect(responsePayload).to.deep.equal({ statusCode: 500, error: 'INTERNAL_SERVER_ERROR', message: 'Internal Server Error' });
   });
 
   it('should destroy connection if headers are already sent', () => {
-    const { req, res, getDestroyed } = createMockContext();
-    res.raw.headersSent = true;
+    mockRes.raw.headersSent = true;
     
     const err = new Error('Broken pipe');
-    handler.handle(err, req, res);
+    const req = {} as MokeRequest;
     
-    expect(getDestroyed()).to.be.true;
+    handler.handle(err, req, mockRes as unknown as MokeResponse);
+    
+    expect(mockRes.raw.destroyed).to.be.true;
   });
 });

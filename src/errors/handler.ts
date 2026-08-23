@@ -1,4 +1,4 @@
-import { Injectable, MokeLogger } from '@lukman-ss/moke-core';
+import { Injectable, Inject, Logger } from '@lukman-ss/moke-core';
 import { MokeRequest } from '../request.js';
 import { MokeResponse } from '../response.js';
 import { HttpError, InternalServerError } from './http-errors.js';
@@ -9,7 +9,7 @@ export interface HttpExceptionHandler {
 
 @Injectable()
 export class DefaultHttpExceptionHandler implements HttpExceptionHandler {
-  constructor(private logger: MokeLogger) {}
+  constructor(@Inject('Logger') private logger: Logger) {}
 
   handle(err: unknown, req: MokeRequest, res: MokeResponse): void {
     if (res.raw.headersSent) {
@@ -38,3 +38,4 @@ export class DefaultHttpExceptionHandler implements HttpExceptionHandler {
     res.status(httpError.statusCode).json(payload);
   }
 }
+

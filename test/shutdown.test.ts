@@ -18,9 +18,13 @@ describe('Graceful Shutdown', () => {
     }
   }
 
+  class MockLogger {
+    log() {} info() {} warn() {} error() {} debug() {} trace() {}
+  }
+
   beforeEach(async () => {
     container = new Container();
-    container.instance(MokeLogger, new MokeLogger());
+    container.instance('Logger', new MockLogger());
     container.transient(SlowController);
     app = new MokeHttpApplication(container);
     app.setOptions({ gracePeriodMs: 200 }); // Provide enough grace period

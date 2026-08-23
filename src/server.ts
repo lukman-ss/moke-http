@@ -1,4 +1,4 @@
-import { Injectable, MokeLogger } from '@lukman-ss/moke-core';
+import { Injectable, Inject, Logger } from '@lukman-ss/moke-core';
 import { createServer, Server, IncomingMessage, ServerResponse } from 'http';
 import { MokeRequest } from './request.js';
 import { MokeResponse } from './response.js';
@@ -18,9 +18,11 @@ export type RequestHandler = (req: MokeRequest, res: MokeResponse) => void | Pro
 export class MokeHttpServer {
   private server: Server;
   private handler: RequestHandler;
-  private state: 'idle' | 'listening' | 'closing' | 'closed' = 'idle';
+  private state: 'idle' | 'starting' | 'listening' | 'closing' | 'closed' = 'idle';
   private connections = new Set<import('net').Socket>();
   private activeRequests = new Set<IncomingMessage>();
+  private listenPromise?: Promise<void>;
+  private closePromise?: Promise<void>;
   private options: MokeHttpServerOptions = {
     gracePeriodMs: 5000,
     keepAliveTimeout: 5000,
@@ -29,7 +31,7 @@ export class MokeHttpServer {
     maxRequestsPerSocket: 0,
   };
 
-  constructor(private logger: MokeLogger) {
+  constructor(@Inject('Logger') private logger: Logger) {
     this.handler = (req, res) => {
       res.status(404).send('Not Found');
     };
@@ -94,17 +96,24 @@ export class MokeHttpServer {
   }
 
   listen(port: number, hostname?: string): Promise<void> {
-    if (this.state === 'listening' || this.state === 'closing') {
-      return Promise.resolve();
+    if (this.state === 'listening') return Promise.resolve();
+    if (this.state === 'closing') throw new Error('Cannot listen while server is closing');
+    if (this.state === 'starting') {
+      // Re-entering listen. For simplicity, we just return the existing promise if it's the exact same intent.
+      // Checking exact port/host collision vs existing bind isn't cleanly synchronous before listening.
+      // But concurrent identical calls should just share the promise.
+      return this.listenPromise!;
     }
     
-    return new Promise((resolve, reject) => {
+    this.state = 'starting';
+    this.listenPromise = new Promise((resolve, reject) => {
       let resolvedOrRejected = false;
       const onError = (err: Error) => {
         if (resolvedOrRejected) return;
         resolvedOrRejected = true;
         this.server.removeListener('error', onError);
         this.state = 'closed';
+        this.listenPromise = undefined;
         reject(err);
       };
 
@@ -115,6 +124,16 @@ export class MokeHttpServer {
           if (resolvedOrRejected) return;
           resolvedOrRejected = true;
           this.server.removeListener('error', onError);
+          
+          if (this.state === 'closing' || this.state === 'closed') {
+            // Very rare race: close() was called exactly during the native listen execution.
+            // We are bound but we should shut down immediately.
+            this.listenPromise = undefined;
+            this.server.close();
+            resolve();
+            return;
+          }
+
           this.state = 'listening';
           this.logger.log(`Server listening on port ${port}`);
           resolve();
@@ -123,6 +142,8 @@ export class MokeHttpServer {
         onError(err as Error);
       }
     });
+
+    return this.listenPromise;
   }
 
   close(): Promise<void> {
@@ -132,14 +153,25 @@ export class MokeHttpServer {
     }
 
     if (this.state === 'closing') {
-      return new Promise((resolve, reject) => {
-        this.server.once('close', () => resolve());
-        this.server.once('error', (err) => reject(err));
-      });
+      return this.closePromise!;
     }
 
+    const previousState = this.state;
     this.state = 'closing';
-    return new Promise((resolve, reject) => {
+
+    this.closePromise = new Promise(async (resolve, reject) => {
+      if (previousState === 'starting' && this.listenPromise) {
+        // Wait for it to either succeed or fail so we can cleanly close it
+        try {
+          await this.listenPromise;
+        } catch {
+          // If it failed to start, it's already closed
+          this.state = 'closed';
+          resolve();
+          return;
+        }
+      }
+
       // Node.js server.close() prevents new connections.
       // But we must manually sever idle keep-alive connections immediately.
       for (const socket of this.connections) {
@@ -158,17 +190,18 @@ export class MokeHttpServer {
       let timeoutId: NodeJS.Timeout | undefined;
       if (this.options.gracePeriodMs! > 0) {
         timeoutId = setTimeout(() => {
-          this.logger.error(`Forcing shutdown after ${this.options.gracePeriodMs}ms grace period`);
+          this.logger.warn(`Forcing shutdown after ${this.options.gracePeriodMs}ms grace period`);
           for (const socket of this.connections) {
             socket.destroy();
           }
         }, this.options.gracePeriodMs);
-        timeoutId.unref(); // Ensure timeout doesn't block Node exit if server closes cleanly first
+        timeoutId.unref(); 
       }
 
       this.server.close((err) => {
         if (timeoutId) clearTimeout(timeoutId);
         if (err) {
+          // Note: close() might return an error if it wasn't listening, but our state checks mitigate most of this.
           this.state = 'closed';
           return reject(err);
         }
@@ -176,15 +209,14 @@ export class MokeHttpServer {
         resolve();
       });
       
-      // Node.js server.close() doesn't aggressively sever keep-alive connections that just finished.
-      // We listen to the request finish event to destroy the underlying keep-alive socket 
-      // if we are in the 'closing' state.
       this.server.on('request', (req, res) => {
         if (this.state === 'closing') {
           res.setHeader('Connection', 'close');
         }
       });
     });
+
+    return this.closePromise;
   }
 }
 

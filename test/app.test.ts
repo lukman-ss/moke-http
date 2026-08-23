@@ -8,9 +8,13 @@ describe('MokeHttpApplication', () => {
   let app: MokeHttpApplication;
   let port: number;
 
+  class MockLogger {
+    log() {} info() {} warn() {} error() {} debug() {} trace() {}
+  }
+
   beforeEach(async () => {
     container = new Container();
-    container.instance(MokeLogger, new MokeLogger());
+    container.instance('Logger', new MockLogger());
     app = new MokeHttpApplication(container);
     await app.listen(0);
     port = (app.address() as any).port;
