@@ -1,0 +1,8 @@
+node_modules/
+src/
+test/
+*.log
+*.tsbuildinfo
+tsconfig*.json
+.gitignore
+.npmignore
