@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { Container } from '@lukman-ss/moke-core';
+import { Module, Container } from '@lukman-ss/moke-core';
 import { MokeHttpApplication } from '../src/app/application.js';
 import { Controller, Get, Post } from '../src/decorators/controller.js';
 import { Req, Res, Param, Query, Body, Header } from '../src/decorators/params.js';
@@ -7,43 +7,46 @@ import { MokeRequest } from '../src/request.js';
 import { MokeResponse } from '../src/response.js';
 import * as http from 'http';
 
+@Controller('/users')
+class UserController {
+  @Get('/')
+  list() {
+    return [{ id: 1, name: 'John' }];
+  }
+
+  @Get('/:id')
+  getOne(@Param('id') id: string) {
+    return { id };
+  }
+
+  @Post('/')
+  create(@Body() body: any) {
+    return body;
+  }
+
+  @Get('/auth/me')
+  me(@Header('authorization') auth: string) {
+    return { token: auth };
+  }
+
+  @Get('/search/q')
+  search(@Query('q') query: string) {
+    return { search: query };
+  }
+
+  @Get('/manual/res')
+  manualRes(@Res() res: MokeResponse) {
+    res.status(202).send('Manual');
+  }
+}
+
+@Module({ controllers: [UserController] })
+class TestModule {}
+
 describe('Controller Routing', () => {
   let container: Container;
   let app: MokeHttpApplication;
   let port: number;
-
-  @Controller('/users')
-  class UserController {
-    @Get('/')
-    list() {
-      return [{ id: 1, name: 'John' }];
-    }
-
-    @Get('/:id')
-    getOne(@Param('id') id: string) {
-      return { id };
-    }
-
-    @Post('/')
-    create(@Body() body: any) {
-      return body;
-    }
-
-    @Get('/auth/me')
-    me(@Header('authorization') auth: string) {
-      return { token: auth };
-    }
-
-    @Get('/search/q')
-    search(@Query('q') query: string) {
-      return { search: query };
-    }
-
-    @Get('/manual/res')
-    manualRes(@Res() res: MokeResponse) {
-      res.status(202).send('Manual');
-    }
-  }
 
   class MockLogger {
     log() {} info() {} warn() {} error() {} debug() {} trace() {}
@@ -52,11 +55,9 @@ describe('Controller Routing', () => {
   beforeEach(async () => {
     container = new Container();
     container.instance('Logger', new MockLogger());
-    
-    // Register controller as scoped (transient for testing resolution per request)
     container.transient(UserController);
-    
     app = new MokeHttpApplication(container);
+    app.registerController(UserController); // Explicit registration for backward compat
     await app.listen(0);
     port = (app.address() as any).port;
   });

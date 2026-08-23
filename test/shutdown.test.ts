@@ -1,22 +1,25 @@
 import { expect } from 'chai';
-import { Container, MokeLogger } from '@lukman-ss/moke-core';
+import { Module, Container } from '@lukman-ss/moke-core';
 import { MokeHttpApplication } from '../src/app/application.js';
 import { Controller, Get } from '../src/decorators/controller.js';
 import { createTestAgent } from '../src/testing/index.js';
 import * as net from 'net';
 
+@Controller('/shutdown')
+class SlowController {
+  @Get('/slow')
+  async slow() {
+    await new Promise(r => setTimeout(r, 100)); // 100ms slow response
+    return { ok: true };
+  }
+}
+
+@Module({ controllers: [SlowController] })
+class TestModule {}
+
 describe('Graceful Shutdown', () => {
   let container: Container;
   let app: MokeHttpApplication;
-
-  @Controller('/shutdown')
-  class SlowController {
-    @Get('/slow')
-    async slow() {
-      await new Promise(r => setTimeout(r, 100)); // 100ms slow response
-      return { ok: true };
-    }
-  }
 
   class MockLogger {
     log() {} info() {} warn() {} error() {} debug() {} trace() {}
@@ -25,8 +28,9 @@ describe('Graceful Shutdown', () => {
   beforeEach(async () => {
     container = new Container();
     container.instance('Logger', new MockLogger());
-    container.transient(SlowController);
+    container.instance(SlowController, new SlowController());
     app = new MokeHttpApplication(container);
+    app.registerController(SlowController); // Explicit registration for backward compat
     app.setOptions({ gracePeriodMs: 200 }); // Provide enough grace period
     await app.listen(0);
   });

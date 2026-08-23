@@ -1,4 +1,4 @@
-import { Container, Constructor, Logger, MokeApplicationContext } from '@lukman-ss/moke-core';
+import { Constructor, Logger, MokeApplicationContext, MokeFactory, Container, ModuleMetadata } from '@lukman-ss/moke-core';
 import { MokeHttpServer, MokeHttpServerOptions } from '../server.js';
 import { Router } from '../router/router.js';
 import { Middleware } from '../router/pipeline.js';
@@ -6,16 +6,33 @@ import { MokeRequest } from '../request.js';
 import { MokeResponse } from '../response.js';
 import { DefaultHttpExceptionHandler, HttpExceptionHandler } from '../errors/handler.js';
 import { MOKE_REQUEST, MOKE_RESPONSE } from '../context/tokens.js';
-import { HTTP_CONTROLLER_METADATA, HTTP_ROUTING_METADATA, HTTP_PARAMS_METADATA, RouteMetadata } from '../decorators/controller.js';
+import { HTTP_CONTROLLER_METADATA, HTTP_ROUTING_METADATA, HTTP_PARAMS_METADATA } from '../decorators/controller.js';
 import { ParamMetadata, ParamType } from '../decorators/params.js';
+
+const MODULE_METADATA_KEY = Symbol.for('moke:module');
+
+function getModuleMetadata(target: any): ModuleMetadata | undefined {
+  return Reflect.getMetadata(MODULE_METADATA_KEY, target) || 
+         (Reflect.getMetadata('moke:module', target) as ModuleMetadata | undefined);
+}
 
 export class MokeHttpApplication {
   private server: MokeHttpServer;
   private router: Router;
-  private container: Container;
+  private applicationContext: MokeApplicationContext;
+  private initialized = false;
+  private closed = false;
+  private controllersRegistered = new Set<Constructor<unknown>>();
 
-  constructor(container: Container) {
-    this.container = container;
+  constructor(applicationContext: MokeApplicationContext);
+  constructor(container: Container);
+  constructor(arg: Container | MokeApplicationContext) {
+    if (arg instanceof Container) {
+      this.applicationContext = new MokeApplicationContext(arg);
+    } else {
+      this.applicationContext = arg;
+    }
+    const container = this.applicationContext.container;
 
     if (!container.has(MokeHttpServer)) {
       container.singleton(MokeHttpServer);
@@ -33,7 +50,7 @@ export class MokeHttpApplication {
     
     const logger = container.resolve<Logger>('Logger');
     this.server.setHandler(async (req, res) => {
-      const scope = this.container.createChild();
+      const scope = container.createChild();
       req._scope = scope;
       
       scope.instance(MOKE_REQUEST, req);
@@ -73,54 +90,104 @@ export class MokeHttpApplication {
   }
 
   async init(): Promise<void> {
-    // Note: MokeApplicationContext.init() is idempotent
-    // Called from MokeFactory.createApplicationContext integration
-    const state = (this.container as any)._state || 'created';
-    if (state === 'ready' || state === 'initializing') return;
-    
-    // Call onModuleInit and onApplicationBootstrap from existing instances
-    const instances = (this.container as any).getInstantiatedInstances?.() || [];
-    for (const instance of instances as any[]) {
-      if (typeof instance.onModuleInit === 'function') {
-        try { await instance.onModuleInit(); } catch {}
-      }
-    }
-    for (const instance of instances as any[]) {
-      if (typeof instance.onApplicationBootstrap === 'function') {
-        try { await instance.onApplicationBootstrap(); } catch {}
-      }
-    }
+    if (this.initialized) return;
+    await this.applicationContext.init();
+    this.initialized = true;
+    this.discoverAndRegisterControllers();
   }
 
   async listen(port: number, hostname?: string): Promise<void> {
-    this.bootstrapControllers();
+    await this.init();
     return this.server.listen(port, hostname);
   }
 
   async close(): Promise<void> {
-    await this.server.close();
-    // Dispose child scopes and clean up
-    const instances = this.container.getInstantiatedInstances?.() || [];
-    for (const instance of instances as any[]) {
-      if (typeof instance.onApplicationShutdown === 'function') {
-        try { await instance.onApplicationShutdown(); } catch {}
-      }
+    if (this.closed) return;
+    
+    try {
+      await this.server.close();
+    } finally {
+      await this.applicationContext.close();
+      this.closed = true;
     }
-    this.container.dispose();
   }
 
-  private bootstrapControllers() {
-    const container = this.container;
-    const registrations = (container as any).registrations;
-    const resolvedTypes = new Set<Constructor<unknown>>();
+  private discoverAndRegisterControllers() {
+    try {
+      const visitedModules = new Set<Constructor<unknown>>();
+      const controllerQueue: Constructor<unknown>[] = [];
+      
+      const rootModule = this.getRootModule();
+      this.collectControllersFromModuleTree(visitedModules, controllerQueue, rootModule);
+      
+      // Sort controllers for deterministic registration order
+      controllerQueue.sort((a, b) => {
+        const aName = a.name;
+        const bName = b.name;
+        return aName.localeCompare(bName);
+      });
+      
+      for (const controller of controllerQueue) {
+        if (!this.controllersRegistered.has(controller)) {
+          this.registerController(controller);
+          this.controllersRegistered.add(controller);
+        }
+      }
+    } catch {
+      // No module metadata found - controllers must be manually registered or there are none
+    }
+  }
+
+  private getRootModule(): Constructor<unknown> {
+    const container = this.applicationContext.container;
+    const instances = (container as any).getInstantiatedInstances?.() || [];
     
+    for (const instance of instances as any[]) {
+      const metadata = getModuleMetadata(instance.constructor);
+      if (metadata) {
+        return instance.constructor;
+      }
+    }
+    
+    // If no module found, check if there are any registered classes with @Controller decorator
+    const registrations = (container as any).registrations;
     if (registrations) {
       for (const [key, reg] of registrations.entries()) {
         if (reg && reg.provider && reg.provider.useClass) {
           const ctor = reg.provider.useClass;
-          if (!resolvedTypes.has(ctor)) {
-            this.registerController(ctor);
-            resolvedTypes.add(ctor);
+          if (Reflect.hasMetadata(HTTP_CONTROLLER_METADATA, ctor)) {
+            return ctor as any; // This isn't really a module but will work for discovery
+          }
+        }
+      }
+    }
+    
+    throw new Error('No module with @Module decorator found. Define your module using @Module({ controllers: [...] }).');
+  }
+
+  private collectControllersFromModuleTree(
+    visited: Set<Constructor<unknown>>, 
+    queue: Constructor<unknown>[], 
+    module: Constructor<unknown>
+  ) {
+    if (visited.has(module)) return;
+    visited.add(module);
+
+    const metadata = getModuleMetadata(module);
+    
+    if (metadata) {
+      if (metadata.imports) {
+        for (const imported of metadata.imports) {
+          if (!visited.has(imported)) {
+            this.collectControllersFromModuleTree(visited, queue, imported);
+          }
+        }
+      }
+      
+      if ((metadata as ModuleMetadata).controllers) {
+        for (const controller of (metadata as ModuleMetadata).controllers!) {
+          if (!this.controllersRegistered.has(controller) && !queue.includes(controller)) {
+            queue.push(controller);
           }
         }
       }
@@ -163,7 +230,7 @@ export class MokeHttpApplication {
         }));
 
         const maxIndex = methodParams.length > 0 ? Math.max(...methodParams.map((p: any) => p.index)) : -1;
-        const finalArgs = [];
+        const finalArgs: any[] = [];
         for (let i = 0; i <= maxIndex; i++) {
           const paramDef = methodParams.find((p: any) => p.index === i);
           finalArgs[i] = paramDef ? args[methodParams.indexOf(paramDef)] : undefined;
@@ -194,4 +261,9 @@ export class MokeHttpApplication {
     const p2 = path.startsWith('/') ? path : `/${path}`;
     return p1 + p2;
   }
+}
+
+export async function createHttpApplication(module: Constructor<unknown>): Promise<MokeHttpApplication> {
+  const context = await MokeFactory.createApplicationContext(module);
+  return new MokeHttpApplication(context);
 }
