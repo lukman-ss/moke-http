@@ -34,7 +34,7 @@
   "author": "lukman-ss",
   "license": "MIT",
   "dependencies": {
-    "@lukman-ss/moke-core": "^0.1.3",
+    "@lukman-ss/moke-core": "^0.1.0",
     "reflect-metadata": "^0.1.13"
   },
   "devDependencies": {
