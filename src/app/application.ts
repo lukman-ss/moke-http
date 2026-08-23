@@ -60,13 +60,51 @@ export class MokeHttpApplication {
         ? scope.resolve('HttpExceptionHandler') as HttpExceptionHandler 
         : scope.resolve(DefaultHttpExceptionHandler);
 
+      let cleanupDone = false;
+      
+      const cleanup = () => {
+        if (cleanupDone) return;
+        cleanupDone = true;
+        
+        try {
+          scope.dispose();
+        } catch {
+          // Ignore errors during cleanup
+        } finally {
+          req._scope = undefined;
+        }
+      };
+
+      // Set up lifecycle event handlers for proper scope disposal
+      // These events are mutually exclusive - only one will fire
+      res.raw.once('finish', cleanup);
+      res.raw.once('close', cleanup);
+      
+      // ServerResponse has error event
+      res.raw.on('error', () => {
+        if (!cleanupDone) cleanup();
+      });
+
+      // Also listen for client disconnect
+      req.raw.once('aborted', () => {
+        if (!cleanupDone && !res.raw.writableEnded) {
+          cleanup();
+        }
+      });
+
       try {
         await this.router.handle(req, res);
       } catch (err) {
-        await exceptionHandler.handle(err, req, res);
-      } finally {
-        scope.dispose();
-        req._scope = undefined;
+        try {
+          await exceptionHandler.handle(err, req, res);
+        } catch {
+          // Ignore exceptions in exception handler
+        }
+      }
+      
+      // If response ended but cleanup didn't run (edge case), ensure it runs
+      if (!cleanupDone && res.raw.writableEnded) {
+        cleanup();
       }
     });
   }
@@ -156,7 +194,7 @@ export class MokeHttpApplication {
         if (reg && reg.provider && reg.provider.useClass) {
           const ctor = reg.provider.useClass;
           if (Reflect.hasMetadata(HTTP_CONTROLLER_METADATA, ctor)) {
-            return ctor as any; // This isn't really a module but will work for discovery
+            return ctor as any;
           }
         }
       }
