@@ -1,15 +1,24 @@
 import { expect } from 'chai';
 import { MokeRequest } from '../src/request.js';
 import { IncomingMessage } from 'http';
+import { EventEmitter } from 'events';
 
 describe('MokeRequest', () => {
   function createMockReq(opts: Partial<IncomingMessage>): IncomingMessage {
-    return {
+    const emitter = new EventEmitter();
+    const req = {
       headers: {},
       socket: {},
-      ...opts
+      ...opts,
+      on: emitter.on.bind(emitter),
+      removeListener: emitter.removeListener.bind(emitter),
+      destroy: () => {}
     } as any;
+    req._emitter = emitter;
+    return req;
   }
+
+  // ... (previous tests remain)
 
   it('should parse basic properties', () => {
     const raw = createMockReq({
@@ -95,10 +104,121 @@ describe('MokeRequest', () => {
 
   it('should handle completely malformed URLs gracefully without throwing', () => {
     const raw = createMockReq({
-      url: 'http://[::1]/malformed%path', // Note: Invalid URI encoding might be parseable by WHATWG URL but edge cases exist
+      url: 'http://[::1]/malformed%path',
       headers: {}
     });
 
     expect(() => new MokeRequest(raw)).to.not.throw();
   });
+
+  describe('Body Parsing', () => {
+    it('should parse JSON body', async () => {
+      const raw = createMockReq({
+        headers: { 'content-type': 'application/json' }
+      });
+      const req = new MokeRequest(raw);
+
+      const p = req.json();
+      (raw as any)._emitter.emit('data', Buffer.from('{"ok": true}'));
+      (raw as any)._emitter.emit('end');
+
+      const body = await p;
+      expect(body).to.deep.equal({ ok: true });
+    });
+
+    it('should throw UnsupportedMediaType if not application/json', async () => {
+      const raw = createMockReq({
+        headers: { 'content-type': 'text/plain' }
+      });
+      const req = new MokeRequest(raw);
+
+      try {
+        await req.json();
+        expect.fail();
+      } catch (e: any) {
+        expect(e.name).to.equal('UnsupportedMediaTypeError');
+      }
+    });
+
+    it('should throw BadRequestError on malformed JSON', async () => {
+      const raw = createMockReq({
+        headers: { 'content-type': 'application/json' }
+      });
+      const req = new MokeRequest(raw);
+
+      const p = req.json();
+      (raw as any)._emitter.emit('data', Buffer.from('{"ok": '));
+      (raw as any)._emitter.emit('end');
+
+      try {
+        await p;
+        expect.fail();
+      } catch (e: any) {
+        expect(e.name).to.equal('BadRequestError');
+      }
+    });
+
+    it('should abort immediately and throw PayloadTooLarge when limit exceeded', async () => {
+      const raw = createMockReq({
+        headers: { 'content-type': 'text/plain' }
+      });
+      const req = new MokeRequest(raw);
+      req.setMaxBodySize(5);
+
+      const p = req.text();
+      (raw as any)._emitter.emit('data', Buffer.from('hello world'));
+      
+      try {
+        await p;
+        expect.fail();
+      } catch (e: any) {
+        expect(e.name).to.equal('PayloadTooLargeError');
+      }
+    });
+
+    it('should return empty object for empty JSON payload', async () => {
+      const raw = createMockReq({
+        headers: { 'content-type': 'application/json' }
+      });
+      const req = new MokeRequest(raw);
+
+      const p = req.json();
+      (raw as any)._emitter.emit('data', Buffer.from('   '));
+      (raw as any)._emitter.emit('end');
+
+      const body = await p;
+      expect(body).to.deep.equal({});
+    });
+
+    it('should parse URL-encoded form', async () => {
+      const raw = createMockReq({
+        headers: { 'content-type': 'application/x-www-form-urlencoded' }
+      });
+      const req = new MokeRequest(raw);
+
+      const p = req.form();
+      (raw as any)._emitter.emit('data', Buffer.from('key1=val1&key2=val2'));
+      (raw as any)._emitter.emit('end');
+
+      const form = await p;
+      expect(form.get('key1')).to.equal('val1');
+      expect(form.get('key2')).to.equal('val2');
+    });
+
+    it('should cache parsed body and not read stream twice', async () => {
+      const raw = createMockReq({
+        headers: { 'content-type': 'application/json' }
+      });
+      const req = new MokeRequest(raw);
+
+      const p1 = req.json();
+      (raw as any)._emitter.emit('data', Buffer.from('{"ok": true}'));
+      (raw as any)._emitter.emit('end');
+
+      await p1;
+      const b2 = await req.json(); // should use cache
+      expect(b2).to.deep.equal({ ok: true });
+    });
+  });
 });
+
