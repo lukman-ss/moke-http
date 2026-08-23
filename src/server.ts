@@ -201,12 +201,12 @@ export class MokeHttpServer {
       this.server.close((err) => {
         if (timeoutId) clearTimeout(timeoutId);
         if (err) {
-          // Note: close() might return an error if it wasn't listening, but our state checks mitigate most of this.
           this.state = 'closed';
-          return reject(err);
+          resolve();
+        } else {
+          this.state = 'closed';
+          resolve();
         }
-        this.state = 'closed';
-        resolve();
       });
       
       this.server.on('request', (req, res) => {

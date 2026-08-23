@@ -7,8 +7,8 @@
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/index.js",
-      "types": "./dist/index.d.ts"
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
     }
   },
   "engines": {
@@ -18,8 +18,29 @@
   "files": [
     "dist",
     "README.md",
+    "LICENSE",
     "package.json"
   ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lukman-ss/moke-http.git"
+  },
+  "homepage": "https://github.com/lukman-ss/moke-http#readme",
+  "bugs": {
+    "url": "https://github.com/lukman-ss/moke-http/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "http",
+    "server",
+    "framework",
+    "moke",
+    "web"
+  ],
+  "author": "lukman-ss",
+  "license": "MIT",
   "scripts": {
     "build": "npm run clean && tsc",
     "clean": "node -e \"fs.rmSync('dist', {recursive:true, force:true})\"",
@@ -27,22 +48,17 @@
     "test:watch": "cross-env TS_NODE_PROJECT=tsconfig.test.json mocha --loader=ts-node/esm --watch \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit -p tsconfig.test.json",
     "typecheck:src": "tsc --noEmit",
-    "typecheck:test": "tsc --noEmit -p tsconfig.test.json"
+    "typecheck:test": "tsc --noEmit -p tsconfig.test.json",
+    "prepack": "npm run build"
   },
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/lukman-ss/moke-http.git"
-  },
-  "author": "lukman-ss",
-  "license": "MIT",
   "dependencies": {
-    "@lukman-ss/moke-core": "^0.1.15",
+    "@lukman-ss/moke-core": "^0.1.16",
     "reflect-metadata": "^0.2.2"
   },
   "devDependencies": {
     "@types/chai": "^5.2.3",
     "@types/mocha": "^10.0.10",
-    "@types/node": "^22.14.0",
+    "@types/node": "^22.20.1",
     "chai": "^6.2.2",
     "cross-env": "^10.1.0",
     "mocha": "^11.8.0",

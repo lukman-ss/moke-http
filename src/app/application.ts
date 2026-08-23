@@ -1,4 +1,4 @@
-import { Container, Constructor } from '@lukman-ss/moke-core';
+import { Container, Constructor, Logger, MokeApplicationContext } from '@lukman-ss/moke-core';
 import { MokeHttpServer, MokeHttpServerOptions } from '../server.js';
 import { Router } from '../router/router.js';
 import { Middleware } from '../router/pipeline.js';
@@ -6,28 +6,32 @@ import { MokeRequest } from '../request.js';
 import { MokeResponse } from '../response.js';
 import { DefaultHttpExceptionHandler, HttpExceptionHandler } from '../errors/handler.js';
 import { MOKE_REQUEST, MOKE_RESPONSE } from '../context/tokens.js';
-import { HTTP_CONTROLLER_METADATA, HTTP_ROUTING_METADATA, RouteMetadata, HTTP_PARAMS_METADATA } from '../decorators/controller.js';
+import { HTTP_CONTROLLER_METADATA, HTTP_ROUTING_METADATA, HTTP_PARAMS_METADATA, RouteMetadata } from '../decorators/controller.js';
 import { ParamMetadata, ParamType } from '../decorators/params.js';
 
 export class MokeHttpApplication {
   private server: MokeHttpServer;
   private router: Router;
+  private container: Container;
 
-  constructor(private container: Container) {
-    if (!this.container.has(MokeHttpServer)) {
-      this.container.singleton(MokeHttpServer);
+  constructor(container: Container) {
+    this.container = container;
+
+    if (!container.has(MokeHttpServer)) {
+      container.singleton(MokeHttpServer);
     }
-    this.server = this.container.resolve(MokeHttpServer);
+    this.server = container.resolve(MokeHttpServer);
 
-    if (!this.container.has(Router)) {
-      this.container.singleton(Router);
+    if (!container.has(Router)) {
+      container.singleton(Router);
     }
-    this.router = this.container.resolve(Router);
+    this.router = container.resolve(Router);
 
-    if (!this.container.has(DefaultHttpExceptionHandler)) {
-      this.container.singleton(DefaultHttpExceptionHandler);
+    if (!container.has(DefaultHttpExceptionHandler)) {
+      container.singleton(DefaultHttpExceptionHandler);
     }
     
+    const logger = container.resolve<Logger>('Logger');
     this.server.setHandler(async (req, res) => {
       const scope = this.container.createChild();
       req._scope = scope;
@@ -68,20 +72,46 @@ export class MokeHttpApplication {
     return this.server.address();
   }
 
-  listen(port: number, hostname?: string): Promise<void> {
+  async init(): Promise<void> {
+    // Note: MokeApplicationContext.init() is idempotent
+    // Called from MokeFactory.createApplicationContext integration
+    const state = (this.container as any)._state || 'created';
+    if (state === 'ready' || state === 'initializing') return;
+    
+    // Call onModuleInit and onApplicationBootstrap from existing instances
+    const instances = (this.container as any).getInstantiatedInstances?.() || [];
+    for (const instance of instances as any[]) {
+      if (typeof instance.onModuleInit === 'function') {
+        try { await instance.onModuleInit(); } catch {}
+      }
+    }
+    for (const instance of instances as any[]) {
+      if (typeof instance.onApplicationBootstrap === 'function') {
+        try { await instance.onApplicationBootstrap(); } catch {}
+      }
+    }
+  }
+
+  async listen(port: number, hostname?: string): Promise<void> {
     this.bootstrapControllers();
     return this.server.listen(port, hostname);
   }
 
   async close(): Promise<void> {
     await this.server.close();
+    // Dispose child scopes and clean up
+    const instances = this.container.getInstantiatedInstances?.() || [];
+    for (const instance of instances as any[]) {
+      if (typeof instance.onApplicationShutdown === 'function') {
+        try { await instance.onApplicationShutdown(); } catch {}
+      }
+    }
     this.container.dispose();
   }
 
   private bootstrapControllers() {
-    // Manually fetch all class registrations from the Container.
-    // getInstantiatedInstances() only returns objects that have already been created (which scoped/transient haven't).
-    const registrations = (this.container as any).registrations;
+    const container = this.container;
+    const registrations = (container as any).registrations;
     const resolvedTypes = new Set<Constructor<unknown>>();
     
     if (registrations) {
@@ -101,14 +131,14 @@ export class MokeHttpApplication {
     const prefix = Reflect.getMetadata(HTTP_CONTROLLER_METADATA, controllerClass);
     if (prefix === undefined) return;
 
-    const routes: RouteMetadata[] = Reflect.getOwnMetadata(HTTP_ROUTING_METADATA, controllerClass) || [];
-    const paramsMetadata: Record<string, ParamMetadata[]> = Reflect.getOwnMetadata(HTTP_PARAMS_METADATA, controllerClass) || {};
+    const routes = Reflect.getOwnMetadata(HTTP_ROUTING_METADATA, controllerClass.prototype) || [];
+    const paramsMetadata = Reflect.getOwnMetadata(HTTP_PARAMS_METADATA, controllerClass.prototype) || {};
 
     for (const route of routes) {
       const fullPath = this.joinPaths(prefix, route.path);
       const methodParams = paramsMetadata[route.propertyKey.toString()] || [];
       
-      methodParams.sort((a, b) => a.index - b.index);
+      methodParams.sort((a: any, b: any) => a.index - b.index);
 
       const handler = async (req: MokeRequest, res: MokeResponse) => {
         const scope = req._scope;
@@ -117,7 +147,7 @@ export class MokeHttpApplication {
         const instance = await scope.resolveAsync(controllerClass) as any;
         const method = instance[route.propertyKey];
         
-        const args = await Promise.all(methodParams.map(async (param) => {
+        const args = await Promise.all(methodParams.map(async (param: ParamMetadata) => {
           switch (param.type) {
             case ParamType.REQ: return req;
             case ParamType.RES: return res;
@@ -132,10 +162,10 @@ export class MokeHttpApplication {
           }
         }));
 
-        const maxIndex = methodParams.length > 0 ? Math.max(...methodParams.map(p => p.index)) : -1;
+        const maxIndex = methodParams.length > 0 ? Math.max(...methodParams.map((p: any) => p.index)) : -1;
         const finalArgs = [];
         for (let i = 0; i <= maxIndex; i++) {
-          const paramDef = methodParams.find(p => p.index === i);
+          const paramDef = methodParams.find((p: any) => p.index === i);
           finalArgs[i] = paramDef ? args[methodParams.indexOf(paramDef)] : undefined;
         }
 
