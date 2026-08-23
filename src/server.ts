@@ -1,7 +1,17 @@
 import { Injectable, MokeLogger } from '@lukman-ss/moke-core';
 import { createServer, Server, IncomingMessage, ServerResponse } from 'http';
+import { MokeRequest } from './request.js';
+import { MokeResponse } from './response.js';
 
-export type RequestHandler = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>;
+export interface MokeHttpServerOptions {
+  keepAliveTimeout?: number;
+  headersTimeout?: number;
+  requestTimeout?: number;
+  maxHeadersCount?: number;
+  maxRequestsPerSocket?: number;
+}
+
+export type RequestHandler = (req: MokeRequest, res: MokeResponse) => void | Promise<void>;
 
 @Injectable()
 export class MokeHttpServer {
@@ -11,13 +21,23 @@ export class MokeHttpServer {
 
   constructor(private logger: MokeLogger) {
     this.handler = (req, res) => {
-      res.statusCode = 404;
-      res.end('Not Found');
+      res.status(404).send('Not Found');
     };
 
-    this.server = createServer((req, res) => {
+    this.server = createServer({
+      IncomingMessage: IncomingMessage,
+      ServerResponse: ServerResponse
+    }, (req, res) => {
       this.handleRequest(req, res);
     });
+  }
+
+  setOptions(options: MokeHttpServerOptions) {
+    if (options.keepAliveTimeout !== undefined) this.server.keepAliveTimeout = options.keepAliveTimeout;
+    if (options.headersTimeout !== undefined) this.server.headersTimeout = options.headersTimeout;
+    if (options.requestTimeout !== undefined) this.server.requestTimeout = options.requestTimeout;
+    if (options.maxHeadersCount !== undefined) this.server.maxHeadersCount = options.maxHeadersCount;
+    if (options.maxRequestsPerSocket !== undefined) this.server.maxRequestsPerSocket = options.maxRequestsPerSocket;
   }
 
   setHandler(handler: RequestHandler) {
@@ -32,10 +52,14 @@ export class MokeHttpServer {
   }
 
   private async handleRequest(req: IncomingMessage, res: ServerResponse) {
+    const mokeReq = new MokeRequest(req);
+    const mokeRes = new MokeResponse(res, req);
+
     try {
-      await this.handler(req, res);
+      await this.handler(mokeReq, mokeRes);
     } catch (err) {
-      this.logger.error('Unhandled request error:', err instanceof Error ? err : String(err));
+      const errorStr = err instanceof Error ? err.stack || err.message : String(err);
+      this.logger.error('Unhandled request error:', errorStr);
       if (!res.headersSent) {
         res.statusCode = 500;
         res.setHeader('Content-Type', 'text/plain; charset=utf-8');
@@ -104,3 +128,4 @@ export class MokeHttpServer {
     });
   }
 }
+

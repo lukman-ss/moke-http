@@ -147,8 +147,8 @@ describe('MokeHttpServer Request Handling', () => {
 
   it('should destroy connection when handler throws after headers sent', () => {
     server.setHandler((req, res) => {
-      res.writeHead(200);
-      res.write('Partial data');
+      res.status(200);
+      res.raw.write('Partial data');
       throw new Error('Late error');
     });
 
@@ -179,7 +179,7 @@ describe('MokeHttpServer Request Handling', () => {
 
   it('should handle errors thrown after response already ended', () => {
     server.setHandler((req, res) => {
-      res.end('Done');
+      res.send('Done');
       throw new Error('After end error');
     });
 
