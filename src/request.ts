@@ -1,6 +1,7 @@
 import { IncomingMessage } from 'http';
 import { URL } from 'url';
 import { PayloadTooLargeError, BadRequestError, UnsupportedMediaTypeError } from './errors/http-errors.js';
+import { Container } from '@lukman-ss/moke-core';
 
 export class MokeRequest {
   public readonly raw: IncomingMessage;
@@ -11,6 +12,9 @@ export class MokeRequest {
   private bodyParsed = false;
   private parsedBody: any;
   private maxBodySize = 1048576; // 1MB default
+  
+  // Request scope
+  public _scope?: Container;
 
   constructor(req: IncomingMessage) {
     this.raw = req;

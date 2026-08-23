@@ -6,4 +6,5 @@ export * from './router/pipeline.js';
 export * from './router/router.js';
 export * from './context/tokens.js';
 export * from './app/application.js';
+export * from './decorators/index.js';
 
