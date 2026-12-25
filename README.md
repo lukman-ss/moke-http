@@ -34,7 +34,9 @@ import { Container } from '@lukman-ss/moke-core';
 import { MokeHttpApplication } from '@lukman-ss/moke-http';
 
 const container = new Container();
-// Register your dependencies
+
+// A Logger is required by the HTTP server
+container.instance('Logger', console);
 
 const app = new MokeHttpApplication(container);
 
@@ -55,17 +57,13 @@ app.listen(3000).then(() => {
 ## MokeApplicationContext Integration
 
 ```typescript
-import { Container, MokeFactory } from '@lukman-ss/moke-core';
-import { MokeHttpApplication } from '@lukman-ss/moke-http';
+import { MokeFactory } from '@lukman-ss/moke-core';
+import { createHttpApplication } from '@lukman-ss/moke-http';
 
-// Create application context with proper module lifecycle
-const context = await MokeFactory.createApplicationContext(AppModule);
-const app = new MokeHttpApplication(context.container);
+// Create full application context from a root module
+const app = await createHttpApplication(AppModule);
 
-// OR use Container directly (legacy)
-const container = new Container();
-// Register dependencies
-const app = new MokeHttpApplication(container);
+await app.listen(3000);
 ```
 
 ## Routing
@@ -145,21 +143,13 @@ app.use(async (req: MokeRequest, res: MokeResponse, next) => {
 
 // Authentication middleware
 app.use(async (req: MokeRequest, res: MokeResponse, next) => {
-  const token = req.header('Authorization');
-  if (!token) {
-    return res.status(401).json({ error: 'Unauthorized' });
+  if (req.path.startsWith('/admin')) {
+    const token = req.header('Admin-Token');
+    if (!token) {
+      return res.status(403).json({ error: 'Forbidden' });
+    }
   }
   await next();
-});
-
-// Route-specific middleware
-app.get('/admin', (req, res, next) => {
-  if (!req.header('Admin-Token')) {
-    return res.status(403).json({ error: 'Forbidden' });
-  }
-  await next();
-}, (req, res) => {
-  res.json({ admin: true });
 });
 ```
 
@@ -318,18 +308,30 @@ const json = await postRes.json();
 expect(json).to.have.property('id');
 ```
 
+## Proxy Trust (Reverse Proxies)
+
+By default, Moke HTTP ignores `X-Forwarded-*` headers to prevent IP and protocol spoofing.
+If you deploy your app behind a reverse proxy like **Nginx, Cloudflare, or AWS ALB**, you **must** enable `trustProxy`.
+
+```typescript
+app.setOptions({
+  trustProxy: true // Trusts X-Forwarded-For, X-Forwarded-Proto, X-Forwarded-Host
+});
+```
+
+> **Security Warning**: Only enable `trustProxy: true` if your server is completely isolated from the internet and exclusively receives traffic from a trusted reverse proxy. Otherwise, clients can spoof their IP address.
+
 ## Server Options
 
 ```typescript
 app.setOptions({
-  port: 3000,
-  hostname: 'localhost',
   keepAliveTimeout: 5000,
   headersTimeout: 60000,
   requestTimeout: 300000,
   maxHeadersCount: 2000,
   maxRequestsPerSocket: 0, // Unlimited
   gracePeriodMs: 5000,
+  trustProxy: false,
 });
 ```
 

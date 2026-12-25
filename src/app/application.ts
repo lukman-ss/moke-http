@@ -16,6 +16,10 @@ function getModuleMetadata(target: any): ModuleMetadata | undefined {
          (Reflect.getMetadata('moke:module', target) as ModuleMetadata | undefined);
 }
 
+/**
+ * Main HTTP application class providing routing, middleware, and controller integration.
+ * Sits atop MokeHttpServer and automatically discovers controllers with `@Module` metadata.
+ */
 export class MokeHttpApplication {
   private server: MokeHttpServer;
   private router: Router;
@@ -24,8 +28,16 @@ export class MokeHttpApplication {
   private closed = false;
   private controllersRegistered = new Set<Constructor<unknown>>();
 
-  constructor(applicationContext: MokeApplicationContext);
+  /**
+   * Create an HTTP application from an existing Container.
+   * @example new MokeHttpApplication(container)
+   */
   constructor(container: Container);
+  /**
+   * Create an HTTP application from a full MokeApplicationContext.
+   * @example new MokeHttpApplication(context)
+   */
+  constructor(applicationContext: MokeApplicationContext);
   constructor(arg: Container | MokeApplicationContext) {
     if (arg instanceof Container) {
       this.applicationContext = new MokeApplicationContext(arg);
@@ -109,24 +121,48 @@ export class MokeHttpApplication {
     });
   }
 
+  /**
+   * Register a global middleware.
+   * @param middleware Function receiving (req, res, next).
+   */
   use(middleware: Middleware) {
     this.router.use(middleware);
   }
 
+  /** Handle HTTP GET on the given path. */
   get(path: string, handler: (req: MokeRequest, res: MokeResponse) => Promise<void> | void) { this.router.get(path, handler); }
+  /** Handle HTTP POST on the given path. */
   post(path: string, handler: (req: MokeRequest, res: MokeResponse) => Promise<void> | void) { this.router.post(path, handler); }
+  /** Handle HTTP PUT on the given path. */
   put(path: string, handler: (req: MokeRequest, res: MokeResponse) => Promise<void> | void) { this.router.put(path, handler); }
+  /** Handle HTTP PATCH on the given path. */
   patch(path: string, handler: (req: MokeRequest, res: MokeResponse) => Promise<void> | void) { this.router.patch(path, handler); }
+  /** Handle HTTP DELETE on the given path. */
   delete(path: string, handler: (req: MokeRequest, res: MokeResponse) => Promise<void> | void) { this.router.delete(path, handler); }
+  /** Handle HTTP OPTIONS on the given path. */
+  options(path: string, handler: (req: MokeRequest, res: MokeResponse) => Promise<void> | void) { this.router.options(path, handler); }
+  /** Handle HTTP HEAD on the given path. */
+  head(path: string, handler: (req: MokeRequest, res: MokeResponse) => Promise<void> | void) { this.router.head(path, handler); }
 
+  /**
+   * Update internal HTTP server options (timeouts, limits).
+   * @param options Server configuration overrides.
+   */
   setOptions(options: MokeHttpServerOptions) {
     this.server.setOptions(options);
   }
 
+  /**
+   * Get listening server address info.
+   */
   address() {
     return this.server.address();
   }
 
+  /**
+   * Initialize module context and auto-register controllers.
+   * Called automatically by `listen()`.
+   */
   async init(): Promise<void> {
     if (this.initialized) return;
     await this.applicationContext.init();
@@ -134,11 +170,20 @@ export class MokeHttpApplication {
     this.discoverAndRegisterControllers();
   }
 
+  /**
+   * Start accepting HTTP requests.
+   * Automatically initializes the context and discovers controllers.
+   * @param port Port to listen on (0 for random).
+   * @param hostname Optional bind hostname.
+   */
   async listen(port: number, hostname?: string): Promise<void> {
     await this.init();
     return this.server.listen(port, hostname);
   }
 
+  /**
+   * Gracefully close the HTTP server and destroy module contexts.
+   */
   async close(): Promise<void> {
     if (this.closed) return;
     
@@ -167,6 +212,12 @@ export class MokeHttpApplication {
       
       for (const controller of controllerQueue) {
         if (!this.controllersRegistered.has(controller)) {
+          // Register controllers as transient to ensure fresh instance per request
+          const container = this.applicationContext.container;
+          // If not already explicitly registered, register as transient (per-request)
+          if (!container.has(controller)) {
+            container.transient(controller);
+          }
           this.registerController(controller);
           this.controllersRegistered.add(controller);
         }
@@ -236,6 +287,12 @@ export class MokeHttpApplication {
     const prefix = Reflect.getMetadata(HTTP_CONTROLLER_METADATA, controllerClass);
     if (prefix === undefined) return;
 
+    // Ensure controller is registered in container as transient (per-request)
+    const container = this.applicationContext.container;
+    if (!container.has(controllerClass)) {
+      container.transient(controllerClass);
+    }
+
     const routes = Reflect.getOwnMetadata(HTTP_ROUTING_METADATA, controllerClass.prototype) || [];
     const paramsMetadata = Reflect.getOwnMetadata(HTTP_PARAMS_METADATA, controllerClass.prototype) || {};
 
@@ -276,8 +333,17 @@ export class MokeHttpApplication {
 
         const result = await method.apply(instance, finalArgs);
         
-        if (result !== undefined && !res.raw.writableEnded) {
-          if (typeof result === 'object' && result !== null && !Buffer.isBuffer(result)) {
+        // Automatic response serialization based on return type:
+        // - undefined / null → 204 No Content (empty body)
+        // - object (not Buffer/Uint8Array) → application/json
+        // - string / number / boolean → text/plain
+        // - Buffer / Uint8Array → application/octet-stream
+        if (result === undefined || result === null) {
+          if (!res.raw.writableEnded) {
+            res.status(204).end();
+          }
+        } else if (!res.raw.writableEnded) {
+          if (typeof result === 'object' && !(result instanceof Uint8Array)) {
             res.json(result);
           } else {
             res.send(result);

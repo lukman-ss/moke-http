@@ -4,7 +4,7 @@ import { IncomingMessage } from 'http';
 import { EventEmitter } from 'events';
 
 describe('MokeRequest', () => {
-  function createMockReq(opts: Partial<IncomingMessage>): IncomingMessage {
+  function createMockReq(opts: Partial<IncomingMessage>, trustProxy?: boolean): IncomingMessage {
     const emitter = new EventEmitter();
     const req = {
       headers: {},
@@ -12,7 +12,8 @@ describe('MokeRequest', () => {
       ...opts,
       on: emitter.on.bind(emitter),
       removeListener: emitter.removeListener.bind(emitter),
-      destroy: () => {}
+      destroy: () => {},
+      resume: () => {}
     } as any;
     req._emitter = emitter;
     return req;
@@ -88,7 +89,7 @@ describe('MokeRequest', () => {
       socket: { remoteAddress: '10.0.0.1' } as any
     });
 
-    const req = new MokeRequest(raw);
+    const req = new MokeRequest(raw, true); // Enable trustProxy
     expect(req.ip).to.equal('203.0.113.195');
   });
 

@@ -54,7 +54,7 @@ describe('Graceful Shutdown', () => {
     // Verify request still completes
     const res = await p;
     expect(res.status).to.equal(200);
-    const body = await res.json();
+    const body = await res.json<{ ok: boolean }>();
     expect(body.ok).to.be.true;
 
     await closePromise;

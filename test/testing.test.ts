@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { Container, MokeLogger } from '@lukman-ss/moke-core';
+import { Container } from '@lukman-ss/moke-core';
 import { MokeHttpApplication } from '../src/app/application.js';
 import { createTestAgent } from '../src/testing/index.js';
 

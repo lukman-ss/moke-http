@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "import": "./dist/testing/index.js"
     }
   },
   "engines": {
@@ -52,8 +56,7 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@lukman-ss/moke-core": "^0.1.16",
-    "reflect-metadata": "^0.2.2"
+    "@lukman-ss/moke-core": "^0.2.0"
   },
   "devDependencies": {
     "@types/chai": "^5.2.3",
@@ -62,6 +65,7 @@
     "chai": "^6.2.2",
     "cross-env": "^10.1.0",
     "mocha": "^11.8.0",
+    "reflect-metadata": "^0.2.2",
     "ts-node": "^10.9.2",
     "typescript": "^5.9.3"
   }

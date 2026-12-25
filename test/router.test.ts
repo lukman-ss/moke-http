@@ -107,7 +107,7 @@ describe('Router', () => {
     const router = new Router();
     router.get('/users', () => {});
     
-    expect(() => router.get('/users/', () => {})).to.throw('Duplicate route detected: GET /users');
+    expect(() => router.get('/users/', () => {})).to.throw('Ambiguous route definition: GET /users/ conflicts with existing route /users');
   });
 
   it('should correctly execute pipeline and route handler', async () => {
@@ -124,7 +124,7 @@ describe('Router', () => {
       hitHandler = true;
     });
 
-    await router.handle({ method: 'GET', path: '/hello' } as MokeRequest, {} as MokeResponse);
+    await router.handle({ method: 'GET', pathSegments: ['hello'], path: '/hello' } as any as MokeRequest, {} as MokeResponse);
     
     expect(hitMiddleware).to.be.true;
     expect(hitHandler).to.be.true;
@@ -134,7 +134,7 @@ describe('Router', () => {
     const router = new Router();
     
     try {
-      await router.handle({ method: 'GET', path: '/nowhere' } as MokeRequest, {} as MokeResponse);
+      await router.handle({ method: 'GET', pathSegments: ['nowhere'], path: '/nowhere' } as any as MokeRequest, {} as MokeResponse);
       expect.fail('Should have thrown');
     } catch (err: any) {
       expect(err.name).to.equal('NotFoundError');

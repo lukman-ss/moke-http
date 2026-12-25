@@ -3,12 +3,19 @@ import { MokeResponse } from '../response.js';
 
 export type Next = () => Promise<void>;
 
+/**
+ * Standard HTTP middleware function.
+ * Must call `next()` to continue execution down the pipeline.
+ */
 export type Middleware = (
   req: MokeRequest,
   res: MokeResponse,
   next: Next
 ) => void | Promise<void>;
 
+/**
+ * Executes a sequence of middleware asynchronously.
+ */
 export class Pipeline {
   private middlewares: Middleware[] = [];
 

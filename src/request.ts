@@ -3,23 +3,37 @@ import { URL } from 'url';
 import { PayloadTooLargeError, BadRequestError, UnsupportedMediaTypeError } from './errors/http-errors.js';
 import { Container } from '@lukman-ss/moke-core';
 
+/**
+ * Wraps Node.js IncomingMessage with convenient accessors and body parsing.
+ */
 export class MokeRequest {
+  /** Underlying Node.js request object. */
   public readonly raw: IncomingMessage;
+  /** Route path parameters captured by the router (e.g. `:id`). */
   public params: Record<string, string> = {};
   private parsedUrl: URL;
+  private _trustProxy: boolean;
   
   // Body parsing state
-  private bodyParsed = false;
-  private parsedBody: any;
+  private rawBodyBuffer?: Buffer;
+  private rawBodyPromise?: Promise<Buffer>;
+  private jsonCache?: unknown;
+  private jsonError?: Error;
+  private textCache?: string;
+  private formCache?: URLSearchParams;
   private maxBodySize = 1048576; // 1MB default
   
   // Request scope
   public _scope?: Container;
 
-  constructor(req: IncomingMessage) {
+  constructor(req: IncomingMessage, trustProxy: boolean = false) {
     this.raw = req;
-    const protocol = ('encrypted' in req.socket && (req.socket as any).encrypted) ? 'https' : 'http';
-    const host = req.headers.host || 'localhost';
+    this._trustProxy = trustProxy;
+    
+    const protocol = this.getProxyHeader('x-forwarded-proto') || 
+      (('encrypted' in req.socket && (req.socket as any).encrypted) ? 'https' : 'http');
+    const host = this.getProxyHeader('x-forwarded-host') || 
+      req.headers.host || 'localhost';
     
     try {
       this.parsedUrl = new URL(req.url || '/', `${protocol}://${host}`);
@@ -28,35 +42,94 @@ export class MokeRequest {
     }
   }
 
+  private getProxyHeader(name: string): string | undefined {
+    if (!this._trustProxy) return undefined;
+    const val = this.raw.headers[name];
+    if (typeof val === 'string') {
+      return val.split(',')[0].trim();
+    }
+    return undefined;
+  }
+
+  /**
+   * Safely decode the raw pathname into segments, preserving slash boundaries.
+   * @throws BadRequestError if percent-encoding is malformed.
+   */
+  private decodePathSegments(pathname: string): string[] {
+    // Do NOT call decodeURIComponent on the entire string; preserve segment boundaries.
+    return pathname.split('/').filter(Boolean).map((seg) => {
+      try {
+        // decodeURIComponent handles %2F and %5C as literal characters, not as path separators,
+        // which is the correct secure behavior.
+        return decodeURIComponent(seg);
+      } catch {
+        throw new BadRequestError('Malformed URL path encoding');
+      }
+    });
+  }
+
+  /** HTTP method (GET, POST, ...). Defaults to 'GET' if missing. */
   get method(): string { return this.raw.method || 'GET'; }
+  /** Raw request URL including query string. */
   get url(): string { return this.raw.url || '/'; }
-  get path(): string { return decodeURIComponent(this.parsedUrl.pathname); }
+  /** URL pathname, URI-decoded with safe per-segment decoding. Throws BadRequestError for malformed encoding. */
+  get path(): string { return '/' + this.pathSegments.join('/'); }
+  /** Decoded path segments array (each segment safely URI-decoded). */
+  get pathSegments(): string[] {
+    return this.decodePathSegments(this.parsedUrl.pathname);
+  }
+  /** Raw headers object. */
   get headers() { return this.raw.headers; }
+  /** Parsed query string as URLSearchParams. */
   get query(): URLSearchParams { return this.parsedUrl.searchParams; }
+  /** Request hostname from URL. */
   get hostname(): string { return this.parsedUrl.hostname; }
+  /** Protocol without colon: 'http' or 'https'. */
   get protocol(): string { return this.parsedUrl.protocol.replace(':', ''); }
+  /** Client IP. When trustProxy is true, reads X-Forwarded-For header; otherwise uses socket remoteAddress. */
   get ip(): string {
-    const fwd = this.raw.headers['x-forwarded-for'];
-    if (typeof fwd === 'string') {
-      return fwd.split(',')[0].trim();
+    if (this._trustProxy) {
+      const fwd = this.raw.headers['x-forwarded-for'];
+      if (typeof fwd === 'string') {
+        return fwd.split(',')[0].trim();
+      }
     }
     return this.raw.socket.remoteAddress || '';
   }
 
+  /**
+   * Get a request header (case-insensitive).
+   * @param name Header name.
+   * @returns Header value, or undefined if absent.
+   */
   header(name: string): string | string[] | undefined {
     return this.raw.headers[name.toLowerCase()];
   }
 
+  /**
+   * Override the maximum allowed body size.
+   * @param bytes Maximum body size in bytes (default 1MB).
+   */
   setMaxBodySize(bytes: number) {
     this.maxBodySize = bytes;
   }
 
   private async readStream(): Promise<Buffer> {
-    if (this.bodyParsed) {
-      throw new Error('Body already parsed');
-    }
+    if (this.rawBodyBuffer) return this.rawBodyBuffer;
+    if (this.rawBodyPromise) return this.rawBodyPromise;
 
-    return new Promise((resolve, reject) => {
+    this.rawBodyPromise = new Promise<Buffer>((resolve, reject) => {
+      // Early rejection based on Content-Length header
+      const cl = this.raw.headers['content-length'];
+      if (cl) {
+        const contentLength = parseInt(cl, 10);
+        if (!isNaN(contentLength) && contentLength > this.maxBodySize) {
+          this.raw.resume(); // Safely drain incoming data to prevent TCP backpressure
+          reject(new PayloadTooLargeError(`Payload exceeds limit of ${this.maxBodySize} bytes`));
+          return;
+        }
+      }
+
       let length = 0;
       const chunks: Buffer[] = [];
 
@@ -71,7 +144,7 @@ export class MokeRequest {
         length += chunk.length;
         if (length > this.maxBodySize) {
           cleanup();
-          this.raw.destroy();
+          this.raw.resume(); // Discard remaining data
           reject(new PayloadTooLargeError(`Payload exceeds limit of ${this.maxBodySize} bytes`));
           return;
         }
@@ -80,7 +153,8 @@ export class MokeRequest {
 
       const onEnd = () => {
         cleanup();
-        resolve(Buffer.concat(chunks));
+        this.rawBodyBuffer = Buffer.concat(chunks);
+        resolve(this.rawBodyBuffer);
       };
 
       const onError = (err: Error) => {
@@ -98,69 +172,74 @@ export class MokeRequest {
       this.raw.on('error', onError);
       this.raw.on('aborted', onAborted);
     });
+
+    return this.rawBodyPromise;
   }
 
+  /**
+   * Read the raw request body as a Buffer.
+   * @example const buf = await req.rawBody();
+   * @returns The raw body bytes. Cached after first read.
+   */
   async rawBody(): Promise<Buffer> {
-    if (this.bodyParsed) return this.parsedBody;
-    const buf = await this.readStream();
-    this.parsedBody = buf;
-    this.bodyParsed = true;
-    return buf;
+    return this.readStream();
   }
 
+  /**
+   * Read the request body as a UTF-8 string.
+   * @example const text = await req.text();
+   * @returns The request body as a string.
+   */
   async text(): Promise<string> {
-    if (this.bodyParsed) {
-      if (typeof this.parsedBody === 'string') return this.parsedBody;
-      if (Buffer.isBuffer(this.parsedBody)) return this.parsedBody.toString('utf8');
-      throw new Error('Body was already parsed as a different type');
-    }
-
-    const contentType = this.header('content-type') as string || '';
-    if (contentType && !contentType.includes('text/plain') && !contentType.includes('application/json') && !contentType.includes('application/x-www-form-urlencoded')) {
-       // Optional loose strictness, but let's allow it as text if requested explicitly.
-    }
+    if (this.textCache !== undefined) return this.textCache;
 
     const buf = await this.readStream();
-    const str = buf.toString('utf8');
-    this.parsedBody = str;
-    this.bodyParsed = true;
-    return str;
+    this.textCache = buf.toString('utf8');
+    return this.textCache;
   }
 
+  /**
+   * Parse the request body as JSON.
+   * @example const data = await req.json<MyPayload>();
+   * @throws UnsupportedMediaTypeError if Content-Type is not application/json.
+   * @throws BadRequestError if the JSON is malformed.
+   * @returns Parsed object of type T.
+   */
   async json<T = any>(): Promise<T> {
-    if (this.bodyParsed) {
-      if (typeof this.parsedBody === 'object' && !Buffer.isBuffer(this.parsedBody)) return this.parsedBody;
-      throw new Error('Body was already parsed as a different type');
-    }
+    if (this.jsonError) throw this.jsonError;
+    if (this.jsonCache !== undefined) return this.jsonCache as T;
 
     const contentType = this.header('content-type') as string || '';
     if (!contentType.includes('application/json')) {
-      throw new UnsupportedMediaTypeError('Expected application/json');
+      const err = new UnsupportedMediaTypeError('Expected application/json');
+      this.jsonError = err;
+      throw err;
     }
 
     const str = await this.text();
     if (!str.trim()) {
-      this.parsedBody = {};
-      return this.parsedBody;
+      this.jsonCache = {};
+      return this.jsonCache as T;
     }
 
     try {
-      this.parsedBody = JSON.parse(str);
-      if (this.parsedBody === null || typeof this.parsedBody !== 'object') {
-        // Prevent prototype pollution or primitive non-object returns if strictly expecting object, 
-        // though JSON.parse('true') is valid JSON. We will just return it.
-      }
-      return this.parsedBody;
+      this.jsonCache = JSON.parse(str);
+      return this.jsonCache as T;
     } catch {
-      throw new BadRequestError('Malformed JSON payload');
+      const err = new BadRequestError('Malformed JSON payload');
+      this.jsonError = err;
+      throw err;
     }
   }
 
+  /**
+   * Parse the request body as URL-encoded form data.
+   * @example const form = await req.form();
+   * @throws UnsupportedMediaTypeError if Content-Type is not application/x-www-form-urlencoded.
+   * @returns Parsed form parameters.
+   */
   async form(): Promise<URLSearchParams> {
-    if (this.bodyParsed) {
-      if (this.parsedBody instanceof URLSearchParams) return this.parsedBody;
-      throw new Error('Body was already parsed as a different type');
-    }
+    if (this.formCache !== undefined) return this.formCache;
 
     const contentType = this.header('content-type') as string || '';
     if (!contentType.includes('application/x-www-form-urlencoded')) {
@@ -168,7 +247,7 @@ export class MokeRequest {
     }
 
     const str = await this.text();
-    this.parsedBody = new URLSearchParams(str);
-    return this.parsedBody;
+    this.formCache = new URLSearchParams(str);
+    return this.formCache;
   }
 }
